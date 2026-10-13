@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.march.cimoc",
     "vendor": "example",
-    "versionCode": 1040003,
-    "versionName": "1.4.3",
+    "versionCode": 1040004,
+    "versionName": "1.4.4",
     "buildVersion": "6",
     "icon": "$media:layered_image",
     "label": "$string:app_name"

@@ -186,7 +186,10 @@ export class ComicService {
     }
     if (!forceRefresh) {
       const cached = await this.imageDao.list(chapter.id);
-      if (cached.length > 0) {
+      // 缓存命中必须以 COMPLETE 为准：分页拼接/完成标志诚实化落地前入库的章节，
+      // 列表只有第一页却带 COMPLETE=1，命中不看标志会让残缺缓存永久生效、
+      // 分页修复对已入库章节永远不跑；COMPLETE=0 的行只是待重解析的残缺结果。
+      if (cached.length > 0 && chapter.complete) {
         return cached;
       }
     }
