@@ -139,6 +139,9 @@ struct ReaderImage {
 @Component
 export struct ReaderPage {
   @Consume('nav') navStack: NavPathStack;
+  // 智感握姿按钮位置（Index 唯一写入：0=右下默认位，2=左下）与窗口高度（vp），本页只读
+  @StorageLink('gripBtnPos') btnPos: number = 0;
+  @StorageLink('winHVp') winHVp: number = 0;
   @State comic: Comic = new Comic(0, '', '');
   @State chapters: Chapter[] = [];
   @State index: number = 0;
@@ -453,6 +456,70 @@ export struct ReaderPage {
     })
   }
 
+  /**
+   * 智感握姿章节胶囊：上一话/下一话（竖式两动作）。
+   * 与工具栏同处 build 的一个 if 块，显隐由 showBars 严格同步，本 Builder 不感知显隐；
+   * 位置由包装 Stack 的 alignContent 按握姿切换，换边动画由 Index 统一驱动，此处零动画代码。
+   * 容器材质与详情页 gripSideButton 同款（毛玻璃 + 顶缘光泽 + 发丝描边）；
+   * 图标沿用底栏章节按钮的左右箭头语言，禁用置灰色值与底栏一致。
+   */
+  @Builder
+  gripChapterCapsule() {
+    Column({ space: 4 }) {
+      Row() {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(24)
+          .fontColor([this.index > 0 ? $r('sys.color.font_primary') : '#66FFFFFF'])
+      }
+      .width(56)
+      .height(52)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.switchChapter(-1);
+      })
+
+      Divider()
+        .strokeWidth(0.5)
+        .width(28)
+        .color($r('sys.color.comp_divider'))
+
+      Row() {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(24)
+          .fontColor([this.index < this.chapters.length - 1 ? $r('sys.color.font_primary') : '#66FFFFFF'])
+      }
+      .width(56)
+      .height(52)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.switchChapter(1);
+      })
+    }
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: 4, bottom: 4 })
+    .width(60)
+    .borderRadius(30)
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .backgroundColor('#33000000')
+    // 吸收胶囊缝隙（分隔线/内边距）点击：不吸收会穿透到工具栏 Blank，误触收起
+    .onClick(() => {})
+    // 「光在胶囊内」：顶缘白光泽渐隐 + 发丝描边，与详情页同款静态属性，换边移动不重建闪烁
+    .linearGradient({
+      angle: 180,
+      colors: [['#1FFFFFFF', 0], ['#00FFFFFF', 0.4]]
+    })
+    .border(Theme.BORDER_HAIRLINE)
+    // 贴边一侧内收 PAD_PAGE：BottomEnd 对齐时负 x 向屏内推，换到 BottomStart 后对称
+    .offset({
+      x: this.btnPos === 0 ? -Theme.PAD_PAGE : Theme.PAD_PAGE,
+      y: -this.winHVp * 0.3
+    })
+    // 与工具栏同参数转场：从贴边侧滑入/滑出
+    .transition(TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ x: this.btnPos === 0 ? 96 : -96 }))
+      .animation({ duration: 250, curve: Curve.EaseInOut }))
+  }
+
   @Builder
   topBar() {
     Row({ space: 12 }) {
@@ -685,6 +752,16 @@ export struct ReaderPage {
             this.bottomBar()
           }
           .width('100%').height('100%')
+
+          // 智感握姿章节胶囊：与工具栏同受 showBars 驱动，条件渲染保证隐藏时热区一并移除；
+          // 包装层 Transparent 不拦截空白区点击，落到下层工具栏 Blank 走隐藏逻辑
+          Stack() {
+            this.gripChapterCapsule()
+          }
+          .width('100%')
+          .height('100%')
+          .alignContent(this.btnPos === 0 ? Alignment.BottomEnd : Alignment.BottomStart)
+          .hitTestBehavior(HitTestMode.Transparent)
         }
       }
       .width('100%').height('100%')
