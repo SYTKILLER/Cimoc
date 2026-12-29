@@ -157,18 +157,27 @@ export class ImageLoader {
     }
   }
 
+  private async decodeFile(path: string): Promise<image.PixelMap> {
+    const file: fs.File = await fs.open(path, fs.OpenMode.READ_ONLY);
+    try {
+      const source: image.ImageSource = image.createImageSource(file.fd);
+      try {
+        return await source.createPixelMap();
+      } finally {
+        await source.release();
+      }
+    } finally {
+      await fs.close(file);
+    }
+  }
+
   private async doLoad(url: string, headers: HttpHeader | null): Promise<image.PixelMap> {
     // 0. 本地文件（离线下载）
     if (url.startsWith('/') || url.startsWith('file://')) {
       const path = url.replace('file://', '');
       try {
-        if (fs.accessSync(path)) {
-          const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-          const source = image.createImageSource(file.fd);
-          const pm = await source.createPixelMap();
-          source.release();
-          fs.closeSync(file);
-          return pm;
+        if (await fs.access(path)) {
+          return await this.decodeFile(path);
         }
       } catch (e) {
         throw new Error('local image missing');
@@ -177,16 +186,9 @@ export class ImageLoader {
     // 1. 磁盘缓存
     const dPath = this.diskPath(url);
     try {
-      if (fs.accessSync(dPath)) {
-        const stat = fs.statSync(dPath);
-        if (stat.size > 0) {
-          const file = fs.openSync(dPath, fs.OpenMode.READ_ONLY);
-          const source = image.createImageSource(file.fd);
-          const pm = await source.createPixelMap();
-          source.release();
-          fs.closeSync(file);
-          return pm;
-        }
+      const stat: fs.Stat = await fs.stat(dPath);
+      if (stat.size > 0) {
+        return await this.decodeFile(dPath);
       }
     } catch (e) {
       // 缓存读取失败则走网络

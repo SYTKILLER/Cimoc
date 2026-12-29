@@ -105,9 +105,12 @@ export class Backup {
       return '';
     }
     // save() 返回的 URI 已预创建空文件（用户自选位置），带 TRUNC 兜底清空后写入
-    const f = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-    fs.writeSync(f.fd, JSON.stringify(file));
-    fs.closeSync(f);
+    const f: fs.File = await fs.open(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      await fs.write(f.fd, JSON.stringify(file));
+    } finally {
+      await fs.close(f);
+    }
     return uris[0].substring(uris[0].lastIndexOf('/') + 1);
   }
 
