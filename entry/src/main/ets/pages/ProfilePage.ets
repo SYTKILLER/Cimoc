@@ -5,6 +5,7 @@ import Theme from '../common/Theme';
 import { SourceManager } from '../source/SourceManager';
 import { SourceDao } from '../data/Daos';
 import { ImageLoader } from '../image/ImageLoader';
+import { SuperRes } from '../image/SuperRes';
 import { Backup, ImportPreview } from '../data/Backup';
 import { promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
@@ -39,9 +40,9 @@ export struct ProfilePage {
     Prefs.getBool(ctx, PrefKeys.READER_KEEP_ON, true).then((v: boolean) => this.keepOn = v);
     Prefs.getBool(ctx, PrefKeys.SEARCH_HIDE_LOW_QUALITY, false).then((v: boolean) => this.hideLowQuality = v);
     new SourceDao(ctx).list().then((list) => this.sourceCount = list.length);
-    // 缓存大小遍历在工作线程执行，完成后回填，渲染路径零同步 IO
-    ImageLoader.get(ctx).cacheSize().then((bytes: number) => {
-      this.cacheText = this.formatSize(bytes);
+    // 缓存大小遍历在工作线程执行，完成后回填，渲染路径零同步 IO（图片缓存 + 超分缓存）
+    Promise.all([ImageLoader.get(ctx).cacheSize(), SuperRes.cacheSize(ctx)]).then((sizes: Array<number>): void => {
+      this.cacheText = this.formatSize(sizes[0] + sizes[1]);
     });
   }
 
@@ -90,9 +91,10 @@ export struct ProfilePage {
 
   private clearCache(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
-    ImageLoader.get(ctx).clearCache().then((freed: number) => {
-      this.cacheText = this.formatSize(freed);
-      promptAction.showToast({ message: `已清理 ${this.formatSize(freed)}` });
+    Promise.all([ImageLoader.get(ctx).clearCache(), SuperRes.clearCache(ctx)]).then((freed: Array<number>): void => {
+      const total = freed[0] + freed[1];
+      this.cacheText = this.formatSize(total);
+      promptAction.showToast({ message: `已清理 ${this.formatSize(total)}` });
     });
   }
 

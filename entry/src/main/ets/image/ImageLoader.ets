@@ -15,7 +15,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
  *  同样的遍历若跑在主线程会阻塞渲染（曾致"我的"页首次进入卡顿）。
  *  用显式栈而非函数自递归：@Concurrent 函数体内不允许引用自身。 */
 @Concurrent
-function calcDirSize(root: string): number {
+export function calcDirSize(root: string): number {
   let total = 0;
   const pending: string[] = [root];
   while (pending.length > 0) {
@@ -48,6 +48,15 @@ interface CacheEntry {
   size: number;
 }
 
+/** djb2 十六进制串（unsigned）。磁盘缓存文件名哈希；SuperRes 超分缓存共用同一算法。 */
+export function djb2Hex(key: string): string {
+  let hash = 5381;
+  for (let i = 0; i < key.length; i++) {
+    hash = ((hash << 5) + hash + key.charCodeAt(i)) | 0;
+  }
+  return (hash >>> 0).toString(16);
+}
+
 export class ImageLoader {
   private static instance: ImageLoader | null = null;
   private readonly client: HttpClient;
@@ -77,11 +86,7 @@ export class ImageLoader {
   }
 
   private diskPath(key: string): string {
-    let hash = 5381;
-    for (let i = 0; i < key.length; i++) {
-      hash = ((hash << 5) + hash + key.charCodeAt(i)) | 0;
-    }
-    return `${this.diskDir}/${(hash >>> 0).toString(16)}.img`;
+    return `${this.diskDir}/${djb2Hex(key)}.img`;
   }
 
   /** 图片磁盘缓存占用（字节）。遍历派发到 taskpool 工作线程，不阻塞主线程。 */

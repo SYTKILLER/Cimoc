@@ -7,13 +7,14 @@
 import { Comic, Chapter, ImageInfo, ReaderArgs } from '../model/Model';
 import { ComicService } from '../service/ComicService';
 import { ImageLoader } from '../image/ImageLoader';
+import { SuperRes, SrOutcome } from '../image/SuperRes';
 import { Prefs, PrefKeys } from '../data/Prefs';
 import { LocalProgress } from '../data/LocalProgress';
 import { HttpHeader } from '../network/HttpClient';
 import { SourceManager } from '../source/SourceManager';
 import Theme from '../common/Theme';
 import { image } from '@kit.ImageKit';
-import { window } from '@kit.ArkUI';
+import { window, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { batteryInfo } from '@kit.BasicServicesKit';
 
@@ -58,6 +59,8 @@ struct ReaderImage {
   @State ratio: number = 0;
   @State failed: boolean = false;
   @State loading: boolean = false;
+  /** 超分完成广播（值为图片 URL）：命中本图时原地替换为增强版。 */
+  @StorageProp('sr_fresh_url') @Watch('onSrFresh') srFreshUrl: string = '';
   onTap: () => void = () => {};
 
   aboutToAppear(): void {
@@ -82,20 +85,43 @@ struct ReaderImage {
       const headers: HttpHeader | null = this.referer.length > 0
         ? HttpHeader.of([['Referer', this.referer]]) : null;
       const pm = await ImageLoader.get(getContext(this) as common.UIAbilityContext).load(this.url, headers);
-      try {
-        const info = await pm.getImageInfo();
-        if (info.size.width > 0 && info.size.height > 0) {
-          this.ratio = info.size.width / info.size.height;
-        }
-      } catch (e) {
-        // 取不到尺寸时退化为组件自适应高度
-      }
-      this.pm = pm;
+      this.applyPixelMap(pm);
       this.failed = false;
+      // 渐进增强：磁盘已有本页超分缓存则无缝替换
+      this.trySuperRes();
     } catch (e) {
       this.failed = true;
     }
     this.loading = false;
+  }
+
+  /** 设置显示图：同步宽高比（条漫流式布局依赖），再替换 PixelMap。 */
+  private applyPixelMap(pm: image.PixelMap): void {
+    pm.getImageInfo().then((info: image.ImageInfo): void => {
+      if (info.size.width > 0 && info.size.height > 0) {
+        this.ratio = info.size.width / info.size.height;
+      }
+    }).catch((): void => {
+      // 取不到尺寸时退化为组件自适应高度
+    });
+    this.pm = pm;
+  }
+
+  /** 超分缓存旁路：磁盘已有增强版且仍显示同一图时，异步替换为增强版。 */
+  private trySuperRes(): void {
+    const url = this.url;
+    SuperRes.cached(getContext(this) as common.UIAbilityContext, url).then((sr: image.PixelMap | null): void => {
+      if (sr !== null && url === this.url && this.pm !== null) {
+        this.applyPixelMap(sr);
+      }
+    });
+  }
+
+  /** 「高清增强」完成广播：仅命中当前 URL 时重走缓存旁路。 */
+  onSrFresh(): void {
+    if (this.srFreshUrl === this.url && this.pm !== null) {
+      this.trySuperRes();
+    }
   }
 
   build() {
@@ -168,10 +194,14 @@ export struct ReaderPage {
   private win: window.Window | null = null;
   private avoidHandler: ((data: window.AvoidAreaOptions) => void) | null = null;
   private barTimer: number = -1;
+  // Core Vision 图像超分（26.0.0+ 设备）：入口显隐（isSupported 门控）与处理中状态
+  @State srSupported: boolean = false;
+  @State srBusy: boolean = false;
 
   aboutToAppear(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     this.service = ComicService.get(ctx);
+    this.srSupported = SuperRes.isSupported();
     const params = this.navStack.getParamByName('reader') as Array<Object>;
     if (params.length > 0) {
       const args = params[params.length - 1] as ReaderArgs;
@@ -435,6 +465,43 @@ export struct ReaderPage {
     this.saveProgress().then(() => {
       AppStorage.setOrCreate('library_dirty', Date.now());
     });
+    // 超分分析器随阅读器退出释放（模型内存归还系统）
+    void SuperRes.release();
+  }
+
+  /** 「高清增强」：对当前页超分并落盘；完成后经 sr_fresh_url 广播给对应 ReaderImage 原地替换。 */
+  private async enhanceCurrent(): Promise<void> {
+    if (this.srBusy || this.images.length === 0) {
+      return;
+    }
+    const img: ImageInfo | undefined = this.images[this.pageIndex];
+    if (img === undefined) {
+      return;
+    }
+    const url = img.url();
+    const ctx = getContext(this) as common.UIAbilityContext;
+    if (SuperRes.hasCache(ctx, url)) {
+      promptAction.showToast({ message: '当前页已是高清增强版' });
+      return;
+    }
+    this.srBusy = true;
+    try {
+      const headers: HttpHeader | null = this.referer.length > 0
+        ? HttpHeader.of([['Referer', this.referer]]) : null;
+      const pm = await ImageLoader.get(ctx).load(url, headers);
+      const outcome = await SuperRes.enhance(ctx, url, pm);
+      if (outcome === SrOutcome.DONE || outcome === SrOutcome.CACHED) {
+        AppStorage.setOrCreate('sr_fresh_url', url);
+        promptAction.showToast({ message: '已增强当前页' });
+      } else if (outcome === SrOutcome.SKIP_SIZE) {
+        promptAction.showToast({ message: '当前页尺寸较大，无需增强' });
+      } else {
+        promptAction.showToast({ message: '增强失败：当前设备不支持或服务异常' });
+      }
+    } catch (e) {
+      promptAction.showToast({ message: '增强失败：图片加载异常' });
+    }
+    this.srBusy = false;
   }
 
   @Builder
@@ -452,6 +519,30 @@ export struct ReaderPage {
     .onClick(() => {
       if (enabled) {
         action();
+      }
+    })
+  }
+
+  /** 「高清增强」圆钮：图标/加载态二态，点击触发当前页超分。 */
+  @Builder
+  srCircleButton() {
+    Row() {
+      if (this.srBusy) {
+        LoadingProgress().width(18).height(18).color('#FFFFFF')
+      } else {
+        SymbolGlyph($r('sys.symbol.wand_and_stars'))
+          .fontSize(18)
+          .fontColor(['#FFFFFF'])
+      }
+    }
+    .width(38)
+    .height(38)
+    .borderRadius(Theme.RADIUS_PILL)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(this.srBusy ? '#1AFFFFFF' : '#33FFFFFF')
+    .onClick(() => {
+      if (!this.srBusy) {
+        this.enhanceCurrent();
       }
     })
   }
@@ -586,6 +677,10 @@ export struct ReaderPage {
         this.readerCircleButton($r('sys.symbol.arrow_clockwise'), true, (): void => {
           this.refreshChapter();
         })
+        // 高清增强（Core Vision 图像超分）：仅 26.0.0+ 设备显示
+        if (this.srSupported) {
+          this.srCircleButton()
+        }
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
